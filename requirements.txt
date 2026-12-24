@@ -1,0 +1,11 @@
+# Installed into .venv by scripts/setup.py. nunif pins PyTorch and what iw3 needs.
+-r vendor/nunif/requirements-torch.txt
+-r vendor/nunif/requirements.txt
+numpy==2.5.5
+
+# Shot detection.
+transnetv2-pytorch==1.0.5
+
+# Finding captions, so their letters stay together.
+onnxruntime==1.32.0
+rapidocr==3.10.1

@@ -1,0 +1,19 @@
+# Videos, unfinished work and results stay local.
+work/
+output/
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.webm
+
+# Downloaded weights.
+models/
+
+__pycache__/
+*.pyc
+.venv/
+
+# Third-party code is a pinned submodule.
+vendor/*
+!vendor/nunif/
