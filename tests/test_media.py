@@ -2,6 +2,7 @@ import tempfile
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from fractions import Fraction
 from pathlib import Path
@@ -126,6 +127,18 @@ raise RuntimeError("on purpose")
         reader = media.read_frames(video)
         next(reader)
         reader.close()
+
+    @unittest.skipUnless(sys.platform == "win32", "only Windows starts ffmpeg this way")
+    def test_what_a_stand_in_started_ends_too(self):
+        """Chocolatey and Scoop start ffmpeg through a small program of their own."""
+        real = "import time; print('ready', flush=True); time.sleep(30)"
+        stand_in = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {real!r}])"
+        with subprocess.Popen([sys.executable, "-c", stand_in], stdout=subprocess.PIPE) as process:
+            process.stdout.readline()
+            began = time.monotonic()
+            media._end(process)
+            process.stdout.read()  # comes back when nobody is left who could write to it
+        self.assertLess(time.monotonic() - began, 15)
 
     def test_a_late_picture_stays_in_sync(self):
         # The first picture comes 0.4 s after the sound, so it has to repeat until then.

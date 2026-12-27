@@ -103,6 +103,18 @@ def probe(path):
     )
 
 
+def _end(process):
+    """End ffmpeg at once, and not only what started it.
+
+    Chocolatey and Scoop start it through a small program of their own on Windows. Killing just that
+    would leave ffmpeg running, with its file locked.
+    """
+    if sys.platform == "win32":
+        command = ["taskkill", "/F", "/T", "/PID", str(process.pid)]
+        subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    process.kill()
+
+
 def _pipe(command, shape, kind, name):
     """Yield raw frames from ffmpeg, decoding a few ahead on another thread."""
     size, waiting, stop = int(np.prod(shape)) * np.dtype(kind).itemsize, queue.Queue(6), threading.Event()
@@ -126,7 +138,7 @@ def _pipe(command, shape, kind, name):
     finally:
         stop.set()
         if not finished:
-            process.kill()
+            _end(process)
             # Let a blocked put through. When Python is shutting down, its threads are frozen for good.
             while thread.is_alive() and not sys.is_finalizing():
                 try:
@@ -220,7 +232,7 @@ class Encoder:
         self.errors.close()
 
     def abort(self):
-        self.process.kill()
+        _end(self.process)
         self.waiting.put(None)
         self.thread.join()
         self.process.wait()
