@@ -1,4 +1,5 @@
 import tempfile
+import shutil
 import subprocess
 import sys
 import unittest
@@ -42,6 +43,20 @@ class Files(unittest.TestCase):
         entries = "stream=codec_name,pix_fmt,color_range"
         said = media.run(["ffprobe", "-v", "error", "-show_entries", entries, "-of", "csv=p=0", path])
         self.assertEqual(said.strip(), "hevc,yuv420p10le,tv")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and media.gpu_encoder(), "needs a GPU encoder")
+    def test_quality_counts_in_pictures_full_of_detail(self):
+        """The GPU encoder has a limit of its own, which used to make every quality look the same there."""
+        noise = np.random.default_rng(0).normal(500, 80, (30, 540, 640)).clip(64, 940).astype(np.uint16) << 6
+        sizes = []
+        for quality in (20, 26):
+            path = self.path / f"{quality}.mkv"
+            writer = media.video_writer(path, (640, 360), Fraction(30), quality=quality)
+            for frame in noise:
+                writer.write(frame)
+            writer.close()
+            sizes.append(path.stat().st_size)
+        self.assertGreater(sizes[0], 1.25 * sizes[1])
 
     def test_probe_and_decode(self):
         video = media.probe(make_video(self.path / "a.mkv", rate="30000/1001"))

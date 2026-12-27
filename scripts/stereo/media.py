@@ -240,10 +240,13 @@ def gpu_encoder():
 
 def encoder_options(quality):
     if gpu_encoder():
+        # Left alone, it stays below the 25 Mbit/s of the format's basic tier at 4320x1620, whatever the quality.
+        # That is too little for a wide shot full of detail. The next tier allows 100, which most shots don't need.
         return ["-c:v", "hevc_nvenc", "-profile:v", "main10", "-preset", "p5", "-tune", "hq",
-                "-rc", "vbr", "-cq", str(quality), "-b:v", "0", "-spatial-aq", "1", "-temporal-aq", "1"]  # fmt: skip
-    # Measured on finished videos: x265 needs a number 4 lower to come as close to the original. Slower
-    # presets keep the GPU waiting for the processor.
+                "-rc", "vbr", "-cq", str(quality), "-b:v", "0", "-maxrate", "100M", "-bufsize", "200M",
+                "-spatial-aq", "1", "-temporal-aq", "1"]  # fmt: skip
+    # In shots full of detail, x265 needs a number 4 lower to come as close to the original. Slower presets
+    # keep the GPU waiting for the processor.
     return ["-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "superfast", "-crf", str(max(0, quality - 4)),
             "-x265-params", "log-level=error"]  # fmt: skip
 

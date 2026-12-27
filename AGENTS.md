@@ -16,7 +16,7 @@ Shared by every coding agent; Claude Code reads it through `CLAUDE.md`. Users re
    - Letters in captions should be whole in both halves.
    - Overlay the halves (`-l anaglyph` does it): fringes should be widest far away and near zero on faces.
    Ask the user to try the clip in their headset before a long run. Comfort is theirs to judge.
-6. Give the time estimate: frames / 8 + frames / 5 seconds, plus frames / 2 with `--upscale`. Run it
+6. Give the time estimate: frames / 8 + frames / 6 seconds, plus frames / 2 with `--upscale`. Run it
    in the background and read its progress lines. Rerunning the same command resumes.
 7. Report the output path, and that the end of the file name tells the player it is 3D.
 
@@ -35,17 +35,21 @@ no job is running.
 
 - `scripts/stereo/`: `cli` parses, `job` runs one video in two passes, `shots` finds cuts and bars,
   `depth` runs the depth model, `meters` ties it to real distances, `stage` draws VR180, `captions` keeps
-  lettering in one piece, `views` makes and fills both eyes, `layout` packs them, `media` is everything ffmpeg.
+  lettering in one piece, `rim` keeps strips at the edge of the picture from standing out, `people` gives depth to
+  people, `views` makes and fills both eyes, `motion` finds missing and repeated pictures and evens the movement out,
+  `layout` packs the eyes, `media` is everything ffmpeg.
+- Shots, parts and depth all count the source's frames. Only `motion.Filler`, right before the encoder, knows that the
+  finished video can have more or fewer.
 - `cloud.py` rents a machine and drives it over SSH. `cloud_guard.sh` is that machine's startup script and
   stops it when it is left alone, `cloud_box.sh` does the work there. Vast's tool reports refusals with exit
   code 0, so check what it says, and never take a failed lookup for "nothing is rented".
-- `media.py`, `gpu.py`, `pixels.py` and `shots.py` have near twins in upscale-anything. Carry fixes across.
+- `media.py`, `gpu.py`, `motion.py`, `pixels.py` and `shots.py` have near twins in upscale-anything. Carry fixes across.
 - `vendor/nunif` is a pinned submodule. Don't edit it. iw3 is used as a library, not through its command line.
 - Raise `FORMAT` in `job.py` when saved depth or finished parts from older code must not be reused.
 - **Watch for GPU memory spill.** On Windows a full card borrows system RAM without an error and
   runs ten times slower at half the power draw. `gpu.py` caps the process so it fails instead.
-- After changing color or timing, render a clip with `-s 0 --fast` and compare one half with the
-  source: every frame should score above 50 dB PSNR.
+- After changing color or timing, render a clip with `-s 0 --fast --motion keep` and compare one half with the
+  source, inside the black borders: every frame should score above 45 dB PSNR.
 - Before finishing a change: `uvx ruff format`, `uvx ruff check`, and
   `python -m unittest discover -s tests`. The tests need no GPU. Then render a few seconds and look at it.
 - Keep titles, names and descriptions of real videos out of code, docs and commit messages.

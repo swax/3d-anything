@@ -73,11 +73,14 @@ show what is behind someone. An ordinary video doesn't contain that.
 |---|---|
 | `-s 1.5` to `-s 4` | Depth: how far apart near and far are, in percent of the width. The default is 2.5. |
 | `--real` | Measure each shot and use its true depth, with `-s` as the limit (default 4). |
-| `--screen 1` | Keep everything behind the screen, like a window. `0` brings everything out. The default, 0.6, puts people about at the screen. |
+| `--people 0` | Spread depth evenly over the scene. By default, people get more of it, so that they look round and not like cut-outs. |
+| `--screen 1` | Keep everything behind the screen, like a window. `0` brings everything out. By default, people are close to the screen. |
+| `--motion smooth` | Double the frame rate as well, the way live TV looked. `keep` leaves the source's pictures alone. |
 | `-l LAYOUT` | `full-sbs`, `vr180`, `half-sbs`, `full-tab`, `half-tab` or `anaglyph`. |
 | `--angle 50` | How wide the picture is at most in `vr180`, in degrees. |
 | `--upscale` | Restore and upscale to 3K first, without the black bars. |
-| `--fast` | Stretch the background into gaps instead of painting it. Three times faster. |
+| `--close-ups` | The same with Upscale Anything's `--close-ups`, for old recordings. |
+| `--fast` | Stretch the background into gaps instead of painting it. Takes a little over half the time. |
 | `--keep-depth` | Keep the depth on disk, so trying another strength or layout takes half the time. |
 | `--depth small` | A smaller depth model, free for commercial use. |
 | `-o FILE`, `--start`, `--duration`, `--quality` | Output file, part of the video in seconds, encoder quality. |
@@ -90,15 +93,23 @@ If it is tiring to watch, lower `-s` first.
 2. **Estimate depth** with [Video Depth Anything](https://github.com/DepthAnything/Video-Depth-Anything),
    which sees 32 frames at a time, so still things stay still. Each shot is scaled once, so depth never
    pulses. Flat pictures such as title cards get little depth.
-   Captions are found and moved to one distance, so their letters don't tear.
-3. **Make both views** with [iw3](https://github.com/nagadomi/nunif/tree/master/iw3), shifting
+   Captions are found and moved to one distance, so their letters don't tear. Some old recordings have a narrow dark
+   or tinted strip along the edge, which the model takes for the nearest thing there is. It gets the depth of what is
+   beside it.
+3. **Give people shape.** Most of the depth in a scene is empty air, and people would look like cardboard cut-outs.
+   Faces show how far away they are, and the depth there is stretched at the expense of the air, until heads are as
+   round as real ones.
+4. **Make both views** with [iw3](https://github.com/nagadomi/nunif/tree/master/iw3), shifting
    each by half. Its video inpainting model paints in what comes out from behind people.
-4. **Verify** the frame count, the sound and the sync before the file appears in `output/`.
+5. **Even out the movement.** Many copies of old television lost every fifth picture, and everything that moves
+   hitches six times a second. If the source has such a pattern, the missing pictures are made for both eyes with
+   NVIDIA's frame generation, and repeated ones are left out. This needs an RTX 40 or 50 card.
+6. **Verify** the frame count, the sound and the sync before the file appears in `output/`.
 
 ## How long it takes
 
-On a laptop RTX 4090, at 3K per eye: depth runs at about 8 frames a second and the views at about 5.
-A five-minute video takes about 50 minutes, and about two hours with `--upscale`.
+On a laptop RTX 4090, at 3K per eye: depth runs at about 8 frames a second and the views at about 6.5.
+A five-minute video takes about 45 minutes, and about two hours with `--upscale`. The result has 1 to 2 GB.
 
 ## On a rented machine (experimental)
 
@@ -155,7 +166,10 @@ unless you have permission.
   weights are CC-BY-NC-4.0, for **non-commercial use only**; `small` is Apache-2.0
 - [Depth Pro](https://github.com/apple/ml-depth-pro): distances for `--real` and `vr180`, under Apple's own
   license. The same weights on Hugging Face are marked for **research use only**
+- [NVIDIA's video effects](https://pypi.org/project/nvidia-vfx/) (NVIDIA's license): pictures that were missing
 - [TransNetV2](https://github.com/soCzech/TransNetV2) (MIT): shot detection
+- [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) (MIT): finds faces, without
+  knowing whose they are
 - [RapidOCR](https://github.com/RapidAI/RapidOCR) (Apache-2.0): caption detection
 - [FFmpeg](https://ffmpeg.org): decoding, encoding and muxing
 

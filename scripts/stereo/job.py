@@ -12,13 +12,15 @@ from dataclasses import asdict, dataclass
 from itertools import islice
 from pathlib import Path
 
-from . import captions, depth, gpu, layout, media, meters, paths, pixels, shots, stage, views
+import numpy as np
+
+from . import captions, depth, gpu, layout, media, meters, motion, paths, people, pixels, rim, shots, stage, views
 
 DEPTH_HEIGHT = 1080  # taller video is decoded at this height for the depth model
 LONGEST = 900  # frames per finished part, so a crash never costs much
 STRENGTH = 2.5  # percent of the width between far and near
 STRONGEST = 4.0  # the most a measured shot gets on a flat screen
-FORMAT = 3  # raise when saved work from older code should not be reused
+FORMAT = 4  # raise when saved work from older code should not be reused
 
 
 @dataclass(frozen=True)
@@ -27,9 +29,11 @@ class Settings:
     strength: float | None = None
     real: bool = False
     angle: float = 70.0
-    screen: float = 0.6
+    screen: float | None = None
+    people: float = 1.0
     depth: str = "auto"
     fill: bool = True
+    motion: str = "even"
     quality: int = 20
     start: float = 0.0
     duration: float = 0.0
@@ -42,7 +46,10 @@ class Settings:
         if self.layout == "vr180":
             return f"measured depth, up to {self.angle:g} degrees wide"
         most = self.strength if self.strength is not None else STRONGEST if self.real else STRENGTH
-        return f"{'measured depth up to' if self.real else 'strength'} {most:g}, screen {self.screen:g}"
+        screen = f", screen {self.screen:g}" if self.screen is not None else ""
+        if self.real:
+            return f"measured depth up to {most:g}{screen}"
+        return f"strength {most:g}, people {self.people:g}{screen}"
 
     def parallax(self, scale, real):
         """The parallax between far and near for one shot, in percent of the width."""
@@ -85,15 +92,15 @@ def clock(seconds):
     return f"{seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
 
 
-def find_shots(video):
-    """Analyze the whole video once and keep the answer for later runs."""
+def analyze(video):
+    """Find the shots and the pattern of movement, once: the answer is kept for later runs."""
     cache = paths.WORK / "analysis" / f"{slug(video.path.stem)}-{digest(identity(video.path), FORMAT)}.json"
-    if cache.is_file():
-        return [shots.Shot.from_json(s) for s in read_json(cache)]
-    say("Finding shots and black bars...")
-    found = shots.analyze(video)
-    write_json(cache, [s.to_json() for s in found])
-    return found
+    if not cache.is_file():
+        say("Finding shots and black bars...")
+        found, steps = shots.analyze(video)
+        write_json(cache, {"steps": steps, "shots": [s.to_json() for s in found]})
+    kept = read_json(cache)
+    return [shots.Shot.from_json(s) for s in kept["shots"]], kept["steps"]
 
 
 def trim(found, first, last):
@@ -122,7 +129,7 @@ def clip_label(settings):
     return f" {s.start:g}s+{s.duration:g}s" if s.duration else f" from {s.start:g}s" if s.start else ""
 
 
-def upscale(source, settings):
+def upscale(source, settings, close_ups=False):
     """Run the sibling app on the source and return its finished file."""
     app = paths.UPSCALER / "scripts" / "upscale_anything.py"
     python = next((p for p in (paths.UPSCALER / ".venv/Scripts/python.exe", paths.UPSCALER / ".venv/bin/python")
@@ -132,13 +139,15 @@ def upscale(source, settings):
     source = Path(source)
     if not source.is_file():
         raise media.MediaError(f"No such file: {source}")
-    output = paths.OUTPUT / f"{source.stem}{clip_label(settings)} (upscaled 3k).mkv"
+    way = "upscaled with close-ups" if close_ups else "upscaled"
+    output = paths.OUTPUT / f"{source.stem}{clip_label(settings)} ({way} 3k).mkv"
     if output.is_file() and output.stat().st_mtime > source.stat().st_mtime:
         say(f"Using the upscaled file from an earlier run: {output}")
         return output
-    # Bars only make the picture smaller on the player's screen.
-    command = [python, app, source, "--crop", "-o", output]
+    # Bars only make the picture smaller on the player's screen. Pictures that are missing cost less at the end.
+    command = [python, app, source, "--crop", "--motion", "keep", "-o", output]
     command += ["--start", settings.start, "--duration", settings.duration] if clip_label(settings) else []
+    command += ["--close-ups"] if close_ups else []
     if subprocess.run([str(c) for c in command]).returncode:
         raise media.MediaError("Upscaling failed. Run the same command again to resume.")
     return output
@@ -155,7 +164,7 @@ class Job:
                 f"{settings.layout} would be {self.size[0]}x{self.size[1]}, and the encoder stops at "
                 f"{layout.LARGEST}. Use a half layout or a smaller source."
             )
-        found = find_shots(self.video)
+        found, steps = analyze(self.video)
         total = found[-1].stop
         self.first = min(round(settings.start * self.video.rate), total)
         last = min(self.first + round(settings.duration * self.video.rate), total) if settings.duration else total
@@ -163,6 +172,10 @@ class Job:
         if not self.shots:
             raise media.MediaError(f"--start is past the end of {self.video.path.name}")
         self.frames, self.parts = last - self.first, pieces(self.shots)
+        spans = [(start, stop) for _, start, stop in self.parts]
+        self.timing = motion.prepare(steps, self.video.rate, settings.motion, spans)
+        self.rate = self.timing.rate(self.video.rate)
+        self.ending = None, None  # the frame after the part before, and that part's last views
         self.model = depth.pick(total_gib) if settings.depth == "auto" else settings.depth
         name, source_id = slug(self.video.path.stem), identity(self.video.path)
         clip = [settings.start, settings.duration]
@@ -175,7 +188,8 @@ class Job:
 
     def _default_output(self):
         s = self.settings
-        return paths.OUTPUT / f"{title(self.video.path.stem)}{clip_label(s)}{layout.LAYOUTS[s.layout].suffix}.mp4"
+        label = clip_label(s) + (f" {round(self.rate)} fps" if s.motion == "smooth" else "")
+        return paths.OUTPUT / f"{title(self.video.path.stem)}{label}{layout.LAYOUTS[s.layout].suffix}.mp4"
 
     def part(self, index):
         return self.folder / "parts" / f"{index:05}.mkv"
@@ -194,6 +208,8 @@ class Job:
         bars = sum(shot.box != (0, 0, *self.view) for shot in self.shots)
         say(f"{v.path.name}: {self.view[0]}x{self.view[1]} at {float(v.rate):.3f} fps, {clock(self.frames / v.rate)}")
         say(f"  {len(self.shots)} shots, {bars} with black bars -> {self.size[0]}x{self.size[1]} {s.layout}")
+        if change := self.timing.describe(v.rate):
+            say(f"  {change}")
         if self.view[1] < 1400:
             say(f"  {self.view[1]} lines per eye looks soft in a headset. Try upscale-anything first, or --upscale.")
 
@@ -249,14 +265,15 @@ class Job:
         model = self.model
         while True:
             say(f"  Estimating depth with the {model} model...")
-            estimator, finder, progress = depth.Estimator(model), captions.Finder(), Progress(left)
+            estimator, progress = depth.Estimator(model), Progress(left)
+            finders = captions.Finder(), people.Finder()
             try:
                 height = min(self.view[1], DEPTH_HEIGHT)
                 size = max(2, round(self.view[0] * height / self.view[1] / 2) * 2), height
                 spans = [(s.start, s.stop) for s in self.shots]
                 with closing(self._walk(spans, missing, size=size)) as wanted:
                     for index, part in wanted:
-                        self._estimate(estimator, finder, index, part, size[1] / self.view[1], progress)
+                        self._estimate(estimator, finders, index, part, size[1] / self.view[1], progress)
                 self.model = model
                 break
             except torch.OutOfMemoryError:
@@ -266,16 +283,18 @@ class Job:
                 say("  Out of GPU memory")
                 left = sum(s.frames for i, s in enumerate(self.shots) if missing(i))
             finally:
-                finder.close()
+                for finder in finders:
+                    finder.close()
                 del estimator
                 torch.cuda.empty_cache()
         torch.cuda.empty_cache()
 
-    def _estimate(self, estimator, finder, index, frames, scale, progress):
+    def _estimate(self, estimator, finders, index, frames, scale, progress):
         shot = self.shots[index]
         left, top, right, bottom = (round(v * scale) for v in shot.box)
         temporary = self.depth_file(index).with_suffix(".partial.mkv")
-        histogram, writer, seen, looks = depth.Histogram(), None, [], meters.looks(shot.frames)
+        histogram, writer, text, faces, falls = depth.Histogram(), None, [], [], []
+        looks = meters.looks(shot.frames)
 
         def pictures():
             for number, frame in enumerate(frames):
@@ -285,9 +304,12 @@ class Job:
                 yield picture
 
         try:
-            for codes in estimator.run(finder.watch(pictures(), seen)):
+            watched = finders[0].watch(finders[1].watch(pictures(), faces), text)
+            for number, codes in enumerate(estimator.run(watched)):
                 if not writer:
                     writer = media.gray_writer(temporary, codes.shape[::-1], self.video.rate)
+                if number % rim.STEP == 0:
+                    falls.append(rim.falls(depth.decode_array(codes)))
                 histogram.add(codes)
                 writer.write(codes)
                 progress.step()
@@ -300,13 +322,30 @@ class Job:
             raise media.MediaError(f"Depth for shot {index} has {writer.frames} frames, not {shot.frames}")
         os.replace(temporary, self.depth_file(index))
         scale, size = histogram.scale(), writer.shape[::-1]
-        lines = captions.follow((number, boxes.result()) for number, boxes in seen)
-        if lines:
-            stored = enumerate(media.read_gray(self.depth_file(index), size))
-            looks = ((n, scale.share(depth.decode_array(codes))) for n, codes in stored if n % captions.STEP == 0)
-            lines = captions.settle(lines, looks)
-        note = {"size": size, **scale.to_json(), "captions": [line.to_json() for line in lines]}
-        write_json(self.depth_note(index), note)
+        strips = rim.settle(falls, scale)
+        if any(strips):
+            histogram = depth.Histogram()
+            for codes in media.read_gray(self.depth_file(index), size):
+                histogram.add(rim.inside(codes, strips))
+            scale = histogram.scale()
+        lines = captions.follow((number, boxes.result()) for number, boxes in text)
+        faces = {number: found.result() for number, found in faces}
+        crowd, heads = np.zeros(people.BINS), []
+
+        def look_again():
+            for number, codes in enumerate(media.read_gray(self.depth_file(index), size)):
+                if number % captions.STEP == 0:
+                    near = rim.flatten(scale.share(depth.decode_array(codes)), strips)
+                    crowd[:] += people.count(near, faces[number])
+                    heads.extend((people.bulge(near, face), face[3]) for face in faces[number])
+                    yield number, near
+
+        if lines or any(faces.values()):
+            lines = captions.settle(lines, look_again())
+        write_json(self.depth_note(index), {
+            "size": size, **scale.to_json(), "strips": strips, "captions": [line.to_json() for line in lines],
+            "people": [round(float(v), 4) for v in crowd], "bulge": round(people.middle(*zip(*heads)), 4) if heads else 0,
+        })  # fmt: skip
 
     def look(self, index, number):
         return self.depths / f"{index:05}-{number}.jpg"
@@ -326,7 +365,7 @@ class Job:
             for number in meters.looks(self.shots[index].frames):
                 measured.append(meter.measure(meters.load(self.look(index, number))))
                 [codes] = media.read_gray(self.depth_file(index), notes[index]["size"], first=number, frames=1)
-                steady.append(depth.decode_array(codes))
+                steady.append(rim.flatten(depth.decode_array(codes), notes[index].get("strips", rim.NONE)))
             real = meters.combine(measured, steady)
             write_json(self.depth_note(index), {**notes[index], "real": real.to_json()})
         del meter
@@ -335,29 +374,29 @@ class Job:
     def render(self):
         """Render every part that isn't finished."""
         say("  Making the two views...")
-        maker = views.Views(self.settings.fill)
+        makers = views.Views(self.settings.fill), motion.Maker()
         progress = Progress(sum(b - a for i, (_, a, b) in enumerate(self.parts) if not self.finished(i)))
         spans = [(a, b) for _, a, b in self.parts]
-        with closing(self._walk(spans, lambda i: not self.finished(i), deep=True)) as wanted:
+        with closing(makers[1]), closing(self._walk(spans, lambda i: not self.finished(i), deep=True)) as wanted:
             for index, part in wanted:
-                self._render(maker, index, part, progress)
+                self._render(makers, index, part, progress)
 
-    def _render(self, maker, index, frames, progress):
+    def _render(self, makers, index, frames, progress):
         temporary = self.part(index).with_suffix(".partial.mkv")
         s, label = self.settings, layout.LAYOUTS[self.settings.layout].stereo
-        writer = media.video_writer(temporary, self.size, self.video.rate, quality=s.quality, stereo=label)
+        writer = media.video_writer(temporary, self.size, self.rate, quality=s.quality, stereo=label)
         try:
-            self._views(maker, index, frames, writer, progress)
+            self._views(*makers, index, frames, writer, progress)
             writer.close()
         except BaseException:
             writer.abort()
             raise
-        wanted = self.parts[index][2] - self.parts[index][1]
+        wanted = self.timing.total(*self.parts[index][1:])
         if writer.frames != wanted or media.count_frames(temporary) != wanted:
             raise media.MediaError(f"Part {index} has {writer.frames} frames, not {wanted}")
         os.replace(temporary, self.part(index))
 
-    def _views(self, maker, index, frames, writer, progress):
+    def _views(self, maker, between, index, frames, writer, progress):
         import torch
 
         number, start, stop = self.parts[index]
@@ -365,14 +404,16 @@ class Job:
         scale = depth.Scale(note["low"], note["high"])
         real = meters.Real(**note["real"]) if s.measured else None
         lines = [captions.Line(**line) for line in note["captions"]]
+        strips = note.get("strips", rim.NONE)  # older depth has none
         left, top, right, bottom = shot.box
         stored = media.read_gray(self.depth_file(number), note["size"], first=start - shot.start, frames=stop - start)
 
         def pairs():
             for number, (frame, codes) in enumerate(zip(frames, stored, strict=True), start - shot.start):
-                picture = torch.from_numpy(frame[top:bottom, left:right].astype("int32")).cuda()
+                picture = torch.from_numpy(frame[top:bottom, left:right].copy()).cuda()
                 near = scale.share(depth.decode(torch.from_numpy(codes.astype("int32")).cuda()))
-                near = captions.flatten(near, number, lines)
+                near = rim.flatten(near, strips)
+                near = curve.bend(captions.flatten(near, number, lines))
                 yield picture.permute(2, 0, 1).float() / 65535, near
 
         if s.layout == "vr180":
@@ -381,39 +422,47 @@ class Job:
             scene = stage.Stage((bottom - top, right - left), angle, base + strength * screen)
         else:
             strength, screen, scene = s.parallax(scale, real), s.screen, None
+        curve = people.Curve(note["people"], 0 if s.measured else s.people, people.growth(note["bulge"], strength))
+        screen = curve.screen if screen is None else screen
+
+        def draw(*eyes):
+            if scene:
+                return writer.write(pixels.to_p010(scene.draw(*eyes)))
+            full = []
+            for eye in eyes:
+                canvas = torch.zeros(3, self.view[1], self.view[0], device="cuda", dtype=eye.dtype)
+                canvas[:, top:bottom, left:right] = eye
+                full.append(canvas)
+            writer.write(pixels.to_p010(layout.pack(s.layout, *full)))
+
+        before = self.ending[1] if start > shot.start and start == self.ending[0] else None
+        show = motion.Filler(self.timing, start, between, draw, before)
 
         def sink(*eyes):
             with torch.autocast("cuda", enabled=False):
-                if scene:
-                    writer.write(pixels.to_p010(scene.draw(*eyes)))
-                    return progress.step()
-                full = []
-                for eye in eyes:
-                    canvas = torch.zeros(3, self.view[1], self.view[0], device="cuda", dtype=eye.dtype)
-                    canvas[:, top:bottom, left:right] = eye
-                    full.append(canvas)
-                writer.write(pixels.to_p010(layout.pack(s.layout, *full)))
+                show(*eyes)
             progress.step()
 
         # The edges of a screen need a still frame. The stage hides them.
         maker.run(pairs(), strength=strength, screen=screen, still=not scene, sink=sink)
+        self.ending = stop, show.before
 
     def deliver(self):
-        parts = [(self.part(i), stop - start) for i, (_, start, stop) in enumerate(self.parts)]
+        parts = [(self.part(i), self.timing.total(start, stop)) for i, (_, start, stop) in enumerate(self.parts)]
+        total = sum(frames for _, frames in parts)
         self.output.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.output.with_name(f".{self.output.stem}.partial{self.output.suffix}")
-        rate, s = self.video.rate, self.settings
-        trimmed = self.first > 0 or s.duration > 0
+        s, trimmed = self.settings, self.first > 0 or self.settings.duration > 0
         media.join(
-            parts, rate, self.folder / "parts.txt", temporary, self.video.path,
+            parts, self.rate, self.folder / "parts.txt", temporary, self.video.path,
             title=title(self.video.path.stem),
             comment=f"3D Anything: {s.layout}, {s.describe()}, {self.model} depth",
             stereo=layout.LAYOUTS[s.layout].stereo,
-            start=float(self.first / rate), length=float(self.frames / rate) if trimmed else None,
+            start=float(self.first / self.video.rate), length=float(total / self.rate) if trimmed else None,
         )  # fmt: skip
         frames = media.count_frames(temporary)
-        if frames != self.frames:
-            raise media.MediaError(f"{temporary} has {frames} frames, not {self.frames}. The parts are kept.")
+        if frames != total:
+            raise media.MediaError(f"{temporary} has {frames} frames, not {total}. The parts are kept.")
         if self.video.has_audio and media.start_of(temporary, "a") > 1:
             raise media.MediaError(f"{temporary} lost the start of its audio. The parts are kept.")
         # The video is written from time zero, so anything else means the sound has slipped.

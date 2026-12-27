@@ -20,4 +20,5 @@ def to_p010(rgb):
     luma = (64 + 876 * luma).round().clamp(0, 1023)
     chroma = (512 + 896 * chroma).round().clamp(0, 1023)
     rows = torch.cat([luma, torch.stack([chroma[0], chroma[1]], dim=-1).flatten(1)])
-    return (rows.to(torch.int32) << 6).cpu().numpy().astype("uint16")
+    # Half the size, so it leaves the GPU in half the time.
+    return (rows.to(torch.int32) << 6).to(torch.uint16).cpu().numpy()

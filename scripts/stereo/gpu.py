@@ -9,6 +9,10 @@ import os
 
 HEADROOM_GIB = 1.1  # for the desktop, the encoder and the NVIDIA upscaler
 
+# PyTorch's idle threads would spin for 0.2 seconds after every bit of work, which keeps up to ten cores
+# hot for nothing. They read this when it loads.
+os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+
 
 class Unsupported(RuntimeError):
     """This computer or checkout can't do what was asked. The message says what to change."""

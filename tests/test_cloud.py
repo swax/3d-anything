@@ -143,13 +143,14 @@ class Results(unittest.TestCase):
             self.assertEqual(cloud.numbered(f"film{shape.suffix}.mp4", 2), f"film (2){shape.suffix}.mp4")
         self.assertEqual(cloud.numbered("film.mp4", 3), "film (3).mp4")
 
-    def test_an_output_option_is_refused_before_anything_is_rented(self):
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(cloud, "vast") as vast:
-            args = cloud.parser().parse_args(["run", str(Path(folder) / "film.mkv")])
-            args.options = ["-o", "elsewhere.mp4"]
-            with self.assertRaisesRegex(cloud.CloudError, "--output"):
-                cloud.run(args)
-        vast.assert_not_called()
+    def test_options_that_cannot_work_are_refused_before_anything_is_rented(self):
+        for options, name in ((["-o", "elsewhere.mp4"], "--output"), (["--close-ups"], "--close-ups")):
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(cloud, "vast") as vast:
+                args = cloud.parser().parse_args(["run", str(Path(folder) / "film.mkv")])
+                args.options = options
+                with self.assertRaisesRegex(cloud.CloudError, name):
+                    cloud.run(args)
+            vast.assert_not_called()
 
 
 class Package(unittest.TestCase):

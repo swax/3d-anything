@@ -20,22 +20,86 @@ class Spans(unittest.TestCase):
         self.assertEqual(shots.spans(scores, 60), [(0, 31), (31, 60)])
 
 
-class Boxes(unittest.TestCase):
-    def test_steps_inside_the_soft_edge_of_a_bar(self):
-        chosen = shots.choose_boxes([(220, 0, 2660, 1620)] * 2 + [None], [100] * 3, 2880, 1620)
-        self.assertEqual(chosen, [(230, 0, 2650, 1620)] * 3)
+def film(*scenes, size=(640, 480)):
+    """How bright each column and row gets, for scenes of (frames, box, bars' level, scenery's level, lit part)."""
+    columns, rows = [], []
+    for frames, box, bars, scenery, part in scenes:
+        for lines, length, low, high in ((columns, size[0], 0, 2), (rows, size[1], 1, 3)):
+            line = np.full(length, bars, np.uint8)
+            line[box[low] : box[high]] = scenery
+            line[part[low] : part[high]] = 200
+            lines.append(np.tile(line, (frames, 1)))
+    return np.concatenate(columns), np.concatenate(rows)
+
+
+def scene(frames, box, *, bars=0, scenery=200, part=None):
+    return frames, box, bars, scenery, part or box
+
+
+class Bars(unittest.TestCase):
+    ALL, OLD = (0, 0, 640, 480), (60, 0, 580, 480)
+    INNER = (62, 0, 578, 480)  # two pixels inside the soft edges
+
+    def shots(self, *scenes, cuts=()):
+        columns, rows = film(*scenes)
+        edges = [0, *cuts, len(columns)]
+        return [(s.start, s.stop, s.box) for s in shots.frame(list(zip(edges, edges[1:])), columns, rows)]
+
+    def test_no_bars(self):
+        self.assertEqual(self.shots(scene(200, self.ALL)), [(0, 200, self.ALL)])
+
+    def test_a_dark_video_has_no_bars(self):
+        self.assertEqual(self.shots(scene(200, self.ALL, scenery=0)), [(0, 200, self.ALL)])
 
     def test_thin_borders_count(self):
         # A depth model reads even a sliver of black as the nearest thing there is.
-        chosen = shots.choose_boxes([(8, 0, 2876, 1620)] * 2, [100] * 2, 2880, 1620)
-        self.assertEqual(chosen, [(18, 0, 2866, 1620)] * 2)
+        self.assertEqual(self.shots(scene(200, (4, 0, 638, 480))), [(0, 200, (6, 0, 636, 480))])
 
-    def test_a_full_width_card_keeps_the_whole_frame(self):
-        chosen = shots.choose_boxes([(220, 0, 2660, 1620), WHOLE], [500, 100], 2880, 1620)
-        self.assertEqual(chosen[1], WHOLE)
+    def test_steps_further_inside_a_large_picture(self):
+        columns, rows = film(scene(48, (220, 0, 2660, 1620)), size=(2880, 1620))
+        self.assertEqual(shots.frame([(0, 48)], columns, rows)[0].box, (230, 0, 2650, 1620))
 
-    def test_no_bars(self):
-        self.assertEqual(shots.choose_boxes([WHOLE, None], [10, 10], 2880, 1620), [WHOLE] * 2)
+    def test_a_card_that_comes_without_a_cut_splits_the_shot(self):
+        found = self.shots(scene(500, self.OLD), scene(700, self.ALL))
+        self.assertEqual(found, [(0, 500, self.INNER), (500, 1200, self.ALL)])
+
+    def test_a_cut_close_to_that_place_is_the_same_event(self):
+        found = self.shots(scene(500, self.OLD), scene(700, self.ALL), cuts=(300, 507))
+        self.assertEqual(found, [(0, 300, self.INNER), (300, 500, self.INNER), (500, 1200, self.ALL)])
+
+    def test_a_dark_scene_does_not_hide_the_bars(self):
+        # The light moves around, and the scenery beside it is almost black.
+        lights = [(100 + 20 * i, 0, 300 + 20 * i, 480) for i in range(10)]
+        found = self.shots(*(scene(48, self.OLD, scenery=12, part=part) for part in lights))
+        self.assertEqual({box for *_, box in found}, {self.INNER})
+
+    def test_a_dark_stage_is_not_a_bar(self):
+        self.assertEqual(self.shots(scene(200, self.ALL, scenery=12, part=(300, 100, 600, 480)))[0][2], self.ALL)
+
+    def test_noisy_bars_count(self):
+        self.assertEqual(self.shots(scene(200, self.OLD, bars=15)), [(0, 200, self.INNER)])
+
+    def test_a_noisy_border_beside_clean_bars_counts(self):
+        columns, rows = film(scene(200, (60, 12, 580, 480)))
+        rows[:, :12] = 15
+        self.assertEqual(shots.frame([(0, 200)], columns, rows)[0].box, (62, 14, 578, 480))
+
+    def test_glitches_and_captions_do_not_matter(self):
+        found = self.shots(
+            scene(500, self.OLD), scene(3, self.ALL), scene(97, self.OLD), scene(72, (55, 0, 585, 480)),
+            scene(500, self.OLD),
+        )  # fmt: skip
+        self.assertEqual(found, [(0, 1172, self.INNER)])
+
+    def test_a_dark_moment_does_not_split_a_wide_shot(self):
+        dark = scene(40, self.ALL, scenery=0, part=(250, 200, 390, 280))
+        found = self.shots(scene(500, self.OLD), scene(200, self.ALL), dark, scene(200, self.ALL))
+        self.assertEqual(found, [(0, 500, self.INNER), (500, 940, self.ALL)])
+
+    def test_one_shot_can_have_bars_of_its_own(self):
+        scenes = scene(300, self.ALL), scene(50, (120, 0, 520, 480)), scene(300, self.ALL)
+        found = self.shots(*scenes, cuts=(300, 350))
+        self.assertEqual([box for *_, box in found], [self.ALL, (122, 0, 518, 480), self.ALL])
 
 
 class Clips(unittest.TestCase):

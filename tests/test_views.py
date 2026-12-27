@@ -1,4 +1,9 @@
+import dataclasses
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 import numpy as np
 import support  # noqa: F401  (sets the import path)
@@ -54,6 +59,39 @@ class Regions(unittest.TestCase):
         self.assertTrue(covered[holes.any(0)[0]].all())
 
 
+class Move(unittest.TestCase):
+    """Reading a picture between its pixels."""
+
+    def setUp(self):
+        rows, columns = torch.meshgrid(torch.linspace(-1, 1, 24), torch.linspace(-1, 1, 64), indexing="ij")
+        self.grid = torch.stack([columns, rows])[None]
+
+    @staticmethod
+    def stripes(shift=0.0):
+        """Fine detail: a wave every five pixels."""
+        return (0.5 + 0.4 * torch.sin((torch.arange(64) + shift) * 2 * torch.pi / 5)).expand(1, 3, 24, 64)
+
+    def moved(self, pixels, size=(24, 64)):
+        delta = torch.zeros(1, 2, *size)
+        delta[:, 0] = 1
+        grid = torch.nn.functional.interpolate(self.grid, size=size, mode="bilinear", align_corners=True)
+        return views.move(self.stripes(), grid, delta, pixels * 2 / 63)
+
+    def test_without_a_shift_the_picture_stays(self):
+        self.assertLess((self.moved(0) - self.stripes()).abs().max(), 1e-3)
+
+    def test_half_a_pixel_keeps_fine_detail(self):
+        inside = slice(4, -4)
+        wrong = (self.moved(0.5) - self.stripes(0.5))[..., inside].abs().max()
+        middle = ((self.stripes(0) + self.stripes(1)) / 2 - self.stripes(0.5))[..., inside].abs().max()
+        self.assertLess(wrong, 0.6 * middle)
+
+    def test_a_smaller_warp_is_brought_to_the_size_of_the_picture(self):
+        whole, small = self.moved(1.5), self.moved(1.5, (12, 32))
+        self.assertEqual(small.shape, whole.shape)
+        self.assertLess((small - whole).abs().max(), 1e-3)
+
+
 class Windows(unittest.TestCase):
     """The inpainting windows overlap; every frame still has to come out once, in order."""
 
@@ -95,10 +133,21 @@ class Names(unittest.TestCase):
         self.assertEqual(job.title("A Film (1990) (upscaled 3k)"), "A Film (1990)")
         self.assertEqual(job.title("A Film (1990)"), "A Film (1990)")
 
+    def test_pytorch_is_told_to_rest_before_it_loads(self):
+        """Its idle threads keep ten cores busy otherwise, and the GPU waiting."""
+        code = "import os, sys; from stereo import cli; print('torch' in sys.modules, os.environ['OMP_WAIT_POLICY'])"
+        clean = {name: value for name, value in os.environ.items() if name != "OMP_WAIT_POLICY"}
+        run = subprocess.run(
+            [sys.executable, "-c", code], cwd=Path(cli.__file__).parents[1], env=clean, capture_output=True, text=True
+        )
+        self.assertEqual(run.stdout.split(), ["False", "PASSIVE"], run.stderr)
+
     def test_defaults_match_the_settings(self):
         args, settings = cli.parser().parse_args(["x.mkv"]), job.Settings()
-        for name in ("layout", "strength", "real", "angle", "screen", "depth", "quality", "start", "duration"):
+        for name in cli.SETTINGS:
             self.assertEqual(getattr(args, name), getattr(settings, name), name)
+        self.assertEqual({*cli.SETTINGS, "fill"}, {field.name for field in dataclasses.fields(settings)})
+        self.assertNotEqual(args.fast, settings.fill)
 
 
 if __name__ == "__main__":

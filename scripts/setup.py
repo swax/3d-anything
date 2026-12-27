@@ -16,7 +16,7 @@ CHECK = """
 import sys
 sys.path.insert(0, "scripts")
 import torch
-from stereo import depth, gpu, views
+from stereo import depth, gpu, motion, views
 total = gpu.setup()
 print(f"GPU: {torch.cuda.get_device_name(0)}, {total:.0f} GB, CUDA {torch.version.cuda}")
 print("Depth model for this GPU:", depth.pick(total))
@@ -25,13 +25,19 @@ pairs = ((torch.rand(3, 360, 640, device="cuda"), torch.rand(90, 160, device="cu
 maker.run(pairs, strength=2.5, screen=0.6, sink=lambda left, right: done.append(left.shape))
 assert done == [(3, 360, 640)] * 3
 print("View synthesis: works")
+try:
+    motion.check()
+    print("Making pictures that a copy lost: works")
+except gpu.Unsupported as error:
+    print(error)
 """
 
 DOWNLOAD = """
 import sys
 sys.path.insert(0, "scripts")
-from stereo import depth, gpu
+from stereo import depth, gpu, people
 depth.download(depth.pick(gpu.setup()))
+people.download()
 """
 
 

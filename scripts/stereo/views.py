@@ -19,12 +19,25 @@ HOLE = 0.15  # iw3's threshold for its hole mask
 DILATE = 2  # iw3's default: grows near objects a little, so their edges move with them
 
 
+def move(picture, grid, delta, scale):
+    """Sample the picture where the warp says. iw3's own version is bilinear, which loses twice as much fine detail."""
+    import torch.nn.functional as F
+
+    place = grid + delta * scale
+    if place.shape[-2:] != picture.shape[-2:]:
+        place = F.interpolate(place, size=picture.shape[-2:], mode="bilinear", align_corners=True)
+    place = place.permute(0, 2, 3, 1)
+    return F.grid_sample(picture, place, mode="bicubic", padding_mode="border", align_corners=True).clamp(0, 1)
+
+
 class Views:
     def __init__(self, fill=True):
         paths.use_iw3()
         import iw3.models  # noqa: F401  (registers the models that the loaders look up by name)
+        from iw3 import backward_warp
         from iw3.inpaint_utils import load_mask_mlbw, load_video_inpaint_model
 
+        backward_warp.backward_warp = move
         self.warp = load_mask_mlbw(0)
         self.model = load_video_inpaint_model(None, 0) if fill else None
         self.tiled = False

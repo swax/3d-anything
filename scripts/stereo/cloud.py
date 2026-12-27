@@ -557,6 +557,8 @@ def run(args):
         raise CloudError("Two of the videos have the same name")
     if any(o.startswith(("-o", "--o")) for o in args.options):
         raise CloudError("--output doesn't work here: results come back to output/ under their usual names")
+    if any(o.startswith("--c") for o in args.options):
+        raise CloudError("--close-ups doesn't work here: its networks stay on this computer")
     options = ["--upscale", *args.options] if not args.no_upscale else args.options
     frames = 0
     for video in videos:

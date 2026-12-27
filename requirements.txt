@@ -9,3 +9,6 @@ transnetv2-pytorch==1.0.5
 # Finding captions, so their letters stay together.
 onnxruntime==1.32.0
 rapidocr==3.10.1
+
+# Making the pictures that a copy lost, for --motion.
+nvidia-vfx==0.2.1.0
