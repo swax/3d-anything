@@ -1,5 +1,7 @@
 # 3D Anything
 
+Part of the Anything family: [Dub Anything](https://github.com/swax/dub-anything) · [Upscale Anything](https://github.com/swax/upscale-anything) · [3D Anything](https://github.com/swax/3d-anything)
+
 Turn any flat video into 3D for a VR headset or a 3D screen. A video depth model works out how
 near everything is, and each eye gets its own view, with the background behind people
 painted in where a second eye would see it.
