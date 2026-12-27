@@ -103,18 +103,6 @@ def probe(path):
     )
 
 
-def _end(process):
-    """End ffmpeg at once, and not only what started it.
-
-    Chocolatey and Scoop start it through a small program of their own on Windows. Killing just that
-    would leave ffmpeg running, with its file locked.
-    """
-    if sys.platform == "win32":
-        command = ["taskkill", "/F", "/T", "/PID", str(process.pid)]
-        subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    process.kill()
-
-
 def _pipe(command, shape, kind, name):
     """Yield raw frames from ffmpeg, decoding a few ahead on another thread."""
     size, waiting, stop = int(np.prod(shape)) * np.dtype(kind).itemsize, queue.Queue(6), threading.Event()
@@ -130,24 +118,20 @@ def _pipe(command, shape, kind, name):
 
     thread = threading.Thread(target=pump, daemon=True)
     thread.start()
-    finished = False
     try:
         while (data := waiting.get()) is not None:
             yield np.frombuffer(data, kind).reshape(shape)
-        finished = True
     finally:
         stop.set()
-        if not finished:
-            _end(process)
-            # Let a blocked put through. When Python is shutting down, its threads are frozen for good.
-            while thread.is_alive() and not sys.is_finalizing():
-                try:
-                    waiting.get(timeout=0.05)
-                except queue.Empty:
-                    pass
-        if sys.is_finalizing():
+        if sys.is_finalizing():  # Python's threads are frozen for good, and the pipe closes on its own
+            process.kill()
             return
-        thread.join()
+        while thread.is_alive():
+            if waiting.full():  # let a blocked put through
+                waiting.get()
+            thread.join(0.05)
+        # ffmpeg ends when nobody reads what it writes. Killing it instead would leave its file locked where
+        # Chocolatey or Scoop start it, because only the small program they start it with would end.
         process.stdout.close()
         code = process.wait()
         errors.seek(0)
@@ -232,9 +216,14 @@ class Encoder:
         self.errors.close()
 
     def abort(self):
-        _end(self.process)
+        """Stop early. The file is incomplete, and free to be deleted or written again."""
+        self.broken = True
         self.waiting.put(None)
         self.thread.join()
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
         self.process.wait()
         self.errors.close()
 

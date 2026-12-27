@@ -2,7 +2,6 @@ import tempfile
 import shutil
 import subprocess
 import sys
-import time
 import unittest
 from fractions import Fraction
 from pathlib import Path
@@ -27,7 +26,7 @@ class Rates(unittest.TestCase):
 @needs_ffmpeg
 class Files(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.TemporaryDirectory()
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.folder.cleanup)
         self.path = Path(self.folder.name)
 
@@ -122,23 +121,24 @@ raise RuntimeError("on purpose")
         self.assertEqual(ended.returncode, 1)
         self.assertIn("on purpose", ended.stderr)
 
-    def test_leaving_early_stops_the_decoder(self):
-        video = media.probe(make_video(self.path / "a.mkv", seconds=20))
-        reader = media.read_frames(video)
-        next(reader)
-        reader.close()
-
-    @unittest.skipUnless(sys.platform == "win32", "only Windows starts ffmpeg this way")
-    def test_what_a_stand_in_started_ends_too(self):
-        """Chocolatey and Scoop start ffmpeg through a small program of their own."""
-        real = "import time; print('ready', flush=True); time.sleep(30)"
-        stand_in = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {real!r}])"
-        with subprocess.Popen([sys.executable, "-c", stand_in], stdout=subprocess.PIPE) as process:
-            process.stdout.readline()
-            began = time.monotonic()
-            media._end(process)
-            process.stdout.read()  # comes back when nobody is left who could write to it
-        self.assertLess(time.monotonic() - began, 15)
+    def test_leaving_early_frees_the_files(self):
+        """Also where Chocolatey or Scoop start ffmpeg, through a small program of their own."""
+        start = subprocess.Popen
+        stand_in = [sys.executable, "-c", "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode)"]
+        for before in ([], stand_in):
+            with mock.patch.object(
+                subprocess, "Popen", lambda command, **options: start([*before, *command], **options)
+            ):
+                video = media.probe(make_video(self.path / "a.mkv", seconds=20))
+                reader = media.read_frames(video)
+                next(reader)
+                reader.close()
+                video.path.unlink()  # Windows refuses that while a program has the file open
+                writer = media.video_writer(self.path / "part.mkv", (320, 180), Fraction(25))
+                for _ in range(30):
+                    writer.write(np.full((270, 320), 512 << 6, np.uint16))
+                writer.abort()
+                (self.path / "part.mkv").unlink()
 
     def test_a_late_picture_stays_in_sync(self):
         # The first picture comes 0.4 s after the sound, so it has to repeat until then.
